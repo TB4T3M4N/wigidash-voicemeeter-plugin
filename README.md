@@ -1,6 +1,6 @@
 # Voicemeeter Mute widget for WigiDash
 
-![Live, muted and "Voicemeeter not running" states, with the default WigiDash theme (top) and a light theme (bottom)](docs/preview.png)
+![Microphone level meter with dark and light themes, live and muted](preview.png)
 
 This widget shows the mute state of a Voicemeeter strip on the G.SKILL WigiDash.
 A tap on the widget toggles the mute.
@@ -15,8 +15,8 @@ It uses the Voicemeeter Remote API to read and set the value directly.
 
 | State | Display |
 |---|---|
-| Live (not muted) | Green microphone. Text: **LIVE**. |
-| Muted | Red microphone with a slash. Text: **MUTED**. |
+| Live (not muted) | Grey microphone with a green fill that shows the audio level. Text: **LIVE**. |
+| Muted | Grey microphone with a red fill that shows the audio level, and a fixed slash. Text: **MUTED**. |
 | Voicemeeter is not running | Grey microphone with a slash. Text: **Voicemeeter not running**. The widget tries to connect again automatically. |
 | Voicemeeter Remote DLL is not found | Grey. Text: **Voicemeeter not found**. The widget tries again every 3 seconds. |
 | The strip or Macro Button is not available | Grey. Text: **Not available**. Example: strip 7 on Voicemeeter Banana. |
@@ -28,6 +28,10 @@ Settings (in WigiDash Manager, select the widget):
 - **Macro Button**: 0 to 79. Use a "2 Position" Macro Button.
 - **Button ON means muted**: Macro Button mode only. Clear this box if your button is ON when the microphone is live.
 - **Label**: optional text below the icon. If the box is empty, the widget shows "Strip n" or "Button n".
+- **Show audio level in microphone**: on by default. Clear this box to use the previous icon, which is fully green or fully red.
+- **Level meter strip**: Macro Button mode only. Selects the strip for the audio level. The default is 0.
+- **Level source**: "Pre-fader (moves while muted)" (default) or "Post-fader".
+- **Live fill color**, **Muted fill color**: colors of the level fill. The defaults are green and red. **Reset level colors to green and red** restores the defaults.
 - **Use global theme**: on by default. Refer to section 1.1.
 - **Background**, **Text color**, **Font**: custom appearance. These buttons are available only when **Use global theme** is off. Each button opens the WigiDash Manager color or font selection.
 
@@ -46,8 +50,9 @@ The widget draws again when you change the global theme in WigiDash Manager.
 
 The state colors do not change with the theme:
 
-- Green ring, microphone and status text: live.
-- Red ring, microphone and status text: muted.
+- Green ring and status text: live. The default live fill is green.
+- Red ring, slash and status text: muted. The default muted fill is red.
+- If you select different level fill colors, the ring, slash and status text keep their usual colors.
 - Grey ring and microphone: not running, not found, or not available. The widget makes this grey from the theme colors, so it has contrast with the theme background.
 
 Reason: the WigiDash theme has no accent color. A theme color can also be red or green. Fixed state colors make sure that "live" and "muted" are always clear.
@@ -57,6 +62,40 @@ When **Use global theme** is off, the widget uses your custom background color, 
 The default custom values are a dark grey background, white text and Segoe UI.
 
 Supported widget sizes: 1x1, 2x1, 1x2 and 2x2.
+
+### 1.2 Audio level
+
+The microphone itself shows the audio level.
+The background of the microphone is grey.
+A colored fill moves up from the bottom and stays inside the microphone shape.
+The fill is green when the microphone is live and red when it is muted.
+The mute slash does not move and does not change color with the audio level.
+There is no slash when the microphone is live.
+
+In "Strip mute" mode, the level comes from the same strip as the mute state.
+In "Macro Button status" mode, select the strip with **Level meter strip**.
+
+The default **Pre-fader** source shows the input before the fader and mute.
+Thus, the fill still moves when you speak and the microphone is muted.
+**Post-fader** shows the level after the fader.
+
+The widget supports Voicemeeter Basic, Banana and Potato.
+It reads all channels of the selected strip and uses the highest value.
+
+| Voicemeeter | Hardware strips -> channels | Virtual strips -> channels |
+|---|---|---|
+| Basic | 0 -> 0-1, 1 -> 2-3 | 2 -> 4-11 |
+| Banana | 0 -> 0-1, 1 -> 2-3, 2 -> 4-5 | 3 -> 6-13, 4 -> 14-21 |
+| Potato | 0 -> 0-1 ... 4 -> 8-9 | 5 -> 10-17, 6 -> 18-25, 7 -> 26-33 |
+
+The widget changes the linear level to decibels with 20 x log10.
+-60 dB and lower is an empty microphone. 0 dB and higher is a full microphone.
+The fill increases in approximately 30 ms. A full fill decreases to empty in 250 ms.
+
+The widget reads the level approximately 30 times per second.
+It draws a new image only when the fill changes by 1 % or more, or when the fill becomes empty or full.
+The widget stops reading a meter when no visible widget uses it.
+Existing widgets get the default meter settings automatically after the update.
 
 ## 2. Prerequisites
 
@@ -163,6 +202,18 @@ Do these steps after the installation.
     4. Tap the widget.
        - Result: the Macro Button changes and runs its ON or OFF request.
 
+17. Level meter test:
+    1. Speak into the microphone.
+       - Result: a green fill moves up and down inside the grey microphone.
+    2. Tap the widget to mute, then speak again.
+       - Result: the fill is red and still moves if **Level source** is Pre-fader. The slash stays in the same position.
+    3. Stay silent.
+       - Result: the microphone becomes grey.
+    4. Clear **Show audio level in microphone**.
+       - Result: the widget shows the previous fully colored microphone.
+18. Macro Button level test: set **Follow** to "Macro Button status". Set **Level meter strip** to your microphone strip. Speak.
+    - Result: the microphone shows the level of that strip.
+
 After the test, remove your old Hotkey widget for the mute. The two widgets must not toggle the same mute from the same tap.
 
 ## 6. Troubleshooting
@@ -177,6 +228,7 @@ After the test, remove your old Hotkey widget for the mute. The two widgets must
 | The widget always shows "Voicemeeter not running", but Voicemeeter is open. | A different Voicemeeter Remote client blocks the connection, or Voicemeeter is too old. | Update Voicemeeter. Close WigiDash Manager and Voicemeeter, then start Voicemeeter first and WigiDash Manager second. |
 | The widget shows "Not available". | The strip number does not exist in your Voicemeeter edition (Basic: 0-2, Banana: 0-4, Potato: 0-7), or the Macro Button API is not available. | Select a different strip. Update Voicemeeter for Macro Button mode. |
 | The widget shows the wrong strip. | The strip number is wrong. Strip numbers start at 0. | Set the correct number. Hardware input 1 is strip 0. |
+| The microphone stays grey. | There is no audio, the selected strip does not exist, or the fader is down in Post-fader mode. | Set **Level source** to Pre-fader. Check the strip number. In Macro Button mode, check **Level meter strip**. |
 | The widget does not use the theme colors. | **Use global theme** is off. | Select the widget. Set **Use global theme** to on. |
 | The theme font is not used. | The theme font is not installed on this computer. | The widget uses Segoe UI instead. Install the font, or select a different font in the theme. |
 | In Macro Button mode, the colors are inverted. | The button is ON when the microphone is live. | Clear **Button ON means muted**. |
@@ -186,6 +238,7 @@ After the test, remove your old Hotkey widget for the mute. The two widgets must
 
 - `VoicemeeterRemote.cs`: interop with the Voicemeeter Remote API (`VoicemeeterRemote.h` in the [Voicemeeter SDK](https://github.com/vburel2018/Voicemeeter-SDK)). The code finds the Voicemeeter folder from the registry key `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VB:Voicemeeter {17359A74-1236-5467}`, value `UninstallString`, the same as the SDK examples. It loads `VoicemeeterRemote64.dll` (64-bit process) or `VoicemeeterRemote.dll` (32-bit process).
 - `VoicemeeterClient.cs`: one shared connection for all widgets in the process. One worker thread does all API calls: `VBVMR_Login`, `VBVMR_IsParametersDirty` and `VBVMR_MacroButton_IsDirty` every 20 ms, `VBVMR_GetParameterFloat` / `VBVMR_SetParameterFloat` on `Strip[n].Mute`, `VBVMR_MacroButton_GetStatus` / `VBVMR_MacroButton_SetStatus`, and `VBVMR_Logout` when the last widget is removed or WigiDash Manager closes.
+- `LevelMeter.cs`: maps each strip to its level channels, changes the level to decibels, smooths the fill and decides when to draw again. The same worker thread calls `VBVMR_GetVoicemeeterType` and `VBVMR_GetLevel`. Widgets that use the same strip and level source share one meter.
 - `MuteWidgetServer.cs` and `MuteWidgetInstance.cs`: the WigiDash widget (`IWidgetObject` and `IWidgetInstance` from [WigiDashWidgetFramework](https://github.com/ElmorLabs-WigiDash/WigiDashWidgetFramework)).
 - `MuteRenderer.cs`: draws the widget image.
 - `RenderTheme.cs`: reads the colors and fonts from `IWidgetManager.GlobalWidgetTheme` (`PrimaryBgColor`, `PrimaryFgColor`, `PrimaryFont`, `SecondaryFont`, `CornerRadius`), or from the custom settings. The widget instance subscribes to `IWidgetManager.GlobalThemeUpdated` and draws again when the theme changes.

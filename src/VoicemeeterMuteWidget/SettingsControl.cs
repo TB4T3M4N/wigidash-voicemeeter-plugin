@@ -35,6 +35,16 @@ namespace VoicemeeterMuteWidget
         private readonly TextBlock _statusText;
         private readonly StackPanel _stripPanel;
         private readonly StackPanel _buttonPanel;
+        private readonly CheckBox _levelEnabled;
+        private readonly StackPanel _levelOptions;
+        private readonly StackPanel _macroMeterPanel;
+        private readonly ComboBox _levelTypeCombo;
+        private readonly ComboBox _macroMeterCombo;
+        private readonly Button _liveColorButton;
+        private readonly Button _mutedColorButton;
+        private readonly Button _resetLevelColorsButton;
+        private System.Drawing.Color _levelLiveColor;
+        private System.Drawing.Color _levelMutedColor;
         private bool _loading;
 
         public SettingsControl(MuteWidgetInstance instance)
@@ -82,6 +92,43 @@ namespace VoicemeeterMuteWidget
             });
             root.Children.Add(_buttonPanel);
 
+            // Level meter
+            root.Children.Add(SubHeader("Audio level"));
+            _levelEnabled = new CheckBox { Content = "Show audio level in microphone", Margin = new Thickness(0, 2, 0, 4) };
+            root.Children.Add(_levelEnabled);
+
+            _levelOptions = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
+            _macroMeterPanel = new StackPanel();
+            _macroMeterPanel.Children.Add(SubHeader("Level meter strip (0-7)"));
+            _macroMeterCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 0, 0, 8) };
+            for (int i = 0; i <= WidgetSettings.MaxStripIndex; i++)
+                _macroMeterCombo.Items.Add(i + "  -  " + PotatoStripNames[i]);
+            _macroMeterPanel.Children.Add(_macroMeterCombo);
+            _levelOptions.Children.Add(_macroMeterPanel);
+
+            _levelOptions.Children.Add(SubHeader("Level source"));
+            _levelTypeCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 0, 0, 4) };
+            _levelTypeCombo.Items.Add("Pre-fader (moves while muted)");
+            _levelTypeCombo.Items.Add("Post-fader");
+            _levelOptions.Children.Add(_levelTypeCombo);
+            _levelOptions.Children.Add(new TextBlock
+            {
+                Text = "Pre-fader shows your voice even when the strip is muted or its fader is down.",
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 6),
+                Opacity = 0.7,
+                FontSize = 10
+            });
+            _liveColorButton = PickerButton();
+            _mutedColorButton = PickerButton();
+            _levelOptions.Children.Add(PickerRow("Live fill color", _liveColorButton));
+            _levelOptions.Children.Add(PickerRow("Muted fill color", _mutedColorButton));
+            _resetLevelColorsButton = PickerButton();
+            _resetLevelColorsButton.Content = "Reset level colors to green and red";
+            _resetLevelColorsButton.Margin = new Thickness(0, 4, 0, 0);
+            _levelOptions.Children.Add(_resetLevelColorsButton);
+            root.Children.Add(_levelOptions);
+
             // Label
             root.Children.Add(SubHeader("Label (optional)"));
             _labelBox = new TextBox { HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 0, 0, 12) };
@@ -100,7 +147,7 @@ namespace VoicemeeterMuteWidget
             root.Children.Add(PickerRow("Font", _fontButton));
             root.Children.Add(new TextBlock
             {
-                Text = "Green (live), red (muted) and grey (not running) always stay the same, so the state is clear with any theme.",
+                Text = "The ring and status text stay green (live) or red (muted) with any theme. Grey means Voicemeeter is not running or the strip is not available.",
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 2, 0, 12),
                 Opacity = 0.7,
@@ -126,6 +173,11 @@ namespace VoicemeeterMuteWidget
             _userBackColor = s.UserBackColor;
             _userForeColor = s.UserForeColor;
             _userFontName = s.UserFontName;
+            _levelEnabled.IsChecked = s.LevelMeterEnabled;
+            _levelTypeCombo.SelectedIndex = s.LevelPostFader ? 1 : 0;
+            _macroMeterCombo.SelectedIndex = s.MacroMeterStrip;
+            _levelLiveColor = s.LevelLiveColor;
+            _levelMutedColor = s.LevelMutedColor;
             UpdateAppearanceButtons();
             UpdateModeVisibility();
             UpdateStatus();
@@ -142,6 +194,18 @@ namespace VoicemeeterMuteWidget
             _backColorButton.Click += (o, e) => PickColor(ref _userBackColor);
             _foreColorButton.Click += (o, e) => PickColor(ref _userForeColor);
             _fontButton.Click += (o, e) => PickFont();
+            _levelEnabled.Click += (o, e) => OnChanged();
+            _levelTypeCombo.SelectionChanged += (o, e) => OnChanged();
+            _macroMeterCombo.SelectionChanged += (o, e) => OnChanged();
+            _liveColorButton.Click += (o, e) => PickColor(ref _levelLiveColor);
+            _mutedColorButton.Click += (o, e) => PickColor(ref _levelMutedColor);
+            _resetLevelColorsButton.Click += (o, e) =>
+            {
+                _levelLiveColor = MuteRenderer.LiveColor;
+                _levelMutedColor = MuteRenderer.MutedColor;
+                UpdateAppearanceButtons();
+                OnChanged();
+            };
 
             _instance.ConnectionChanged += OnConnectionChanged;
             Unloaded += (o, e) => _instance.ConnectionChanged -= OnConnectionChanged;
@@ -160,7 +224,12 @@ namespace VoicemeeterMuteWidget
                 UseGlobalTheme = _useGlobalTheme.IsChecked == true,
                 UserBackColor = _userBackColor,
                 UserForeColor = _userForeColor,
-                UserFontName = _userFontName
+                UserFontName = _userFontName,
+                LevelMeterEnabled = _levelEnabled.IsChecked == true,
+                LevelPostFader = _levelTypeCombo.SelectedIndex == 1,
+                MacroMeterStrip = Math.Max(0, _macroMeterCombo.SelectedIndex),
+                LevelLiveColor = _levelLiveColor,
+                LevelMutedColor = _levelMutedColor
             };
             UpdateModeVisibility();
             _instance.ApplySettings(s);
@@ -173,6 +242,8 @@ namespace VoicemeeterMuteWidget
             IWidgetManager mgr = Manager;
             if (mgr == null) return;
             target = mgr.RequestColorSelection(target);
+            _levelLiveColor = System.Drawing.Color.FromArgb(255, _levelLiveColor);
+            _levelMutedColor = System.Drawing.Color.FromArgb(255, _levelMutedColor);
             UpdateAppearanceButtons();
             OnChanged();
         }
@@ -201,6 +272,8 @@ namespace VoicemeeterMuteWidget
             _backColorButton.Content = ColorTranslator.ToHtml(_userBackColor);
             _foreColorButton.Content = ColorTranslator.ToHtml(_userForeColor);
             _fontButton.Content = _userFontName;
+            _liveColorButton.Content = ColorTranslator.ToHtml(_levelLiveColor);
+            _mutedColorButton.Content = ColorTranslator.ToHtml(_levelMutedColor);
         }
 
         private static Button PickerButton() => new Button
@@ -227,6 +300,8 @@ namespace VoicemeeterMuteWidget
             bool button = _buttonMode.IsChecked == true;
             _stripPanel.Visibility = button ? Visibility.Collapsed : Visibility.Visible;
             _buttonPanel.Visibility = button ? Visibility.Visible : Visibility.Collapsed;
+            _macroMeterPanel.Visibility = button ? Visibility.Visible : Visibility.Collapsed;
+            _levelOptions.Visibility = _levelEnabled.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private void OnConnectionChanged()

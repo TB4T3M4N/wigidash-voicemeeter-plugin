@@ -19,6 +19,20 @@ namespace VoicemeeterMuteWidget
         public const string KeyUserBackColor = "UserBackColor";
         public const string KeyUserForeColor = "UserForeColor";
         public const string KeyUserFontName = "UserFontName";
+        public const string KeyLevelMeterEnabled = "LevelMeterEnabled";
+        public const string KeyLevelPostFader = "LevelPostFader";
+        public const string KeyMacroMeterStrip = "MacroMeterStrip";
+        public const string KeyLevelLiveColor = "LevelLiveColor";
+        public const string KeyLevelMutedColor = "LevelMutedColor";
+
+        public bool LevelMeterEnabled { get; set; } = true;
+        public bool LevelPostFader { get; set; } = false;
+        public int MacroMeterStrip { get; set; } = 0;
+        public Color LevelLiveColor { get; set; } = MuteRenderer.LiveColor;
+        public Color LevelMutedColor { get; set; } = MuteRenderer.MutedColor;
+
+        public int MeterStrip => Mode == TargetKind.MacroButton ? MacroMeterStrip : StripIndex;
+        public LevelKey Meter => new LevelKey(MeterStrip, LevelPostFader ? LevelMeter.PostFader : LevelMeter.PreFader);
 
         public TargetKind Mode { get; set; } = TargetKind.Strip;
         public int StripIndex { get; set; } = 0;

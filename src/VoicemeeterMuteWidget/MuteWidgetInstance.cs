@@ -22,6 +22,11 @@ namespace VoicemeeterMuteWidget
         private bool _disposed;
         private VisualState? _lastDrawnState;
         private string _lastDrawnLabel;
+        private double _lastDrawnLevel;
+        private bool _lastDrawnMeter;
+        // Guarded by _settingsGate.
+        private LevelKey _watchedLevel;
+        private bool _hasLevelWatch;
         private volatile RenderTheme _theme = RenderTheme.BuiltIn;
         private bool _themeSubscribed;
 
@@ -44,7 +49,9 @@ namespace VoicemeeterMuteWidget
             _client = VoicemeeterClient.Acquire();
             _watchedKey = _settings.Target;
             _client.Watch(_watchedKey);
+            lock (_settingsGate) SyncLevelWatch();
             _client.StateChanged += OnClientStateChanged;
+            _client.LevelsChanged += OnLevelsChanged;
 
             Redraw(force: true);
         }
@@ -71,12 +78,44 @@ namespace VoicemeeterMuteWidget
 
         public UserControl GetSettingsControl() => new SettingsControl(this);
 
-        public void EnterSleep() => _sleeping = true;
+        public void EnterSleep()
+        {
+            lock (_settingsGate)
+            {
+                _sleeping = true;
+                SyncLevelWatch(); // do not read levels for a hidden widget
+            }
+        }
 
         public void ExitSleep()
         {
-            _sleeping = false;
+            lock (_settingsGate)
+            {
+                _sleeping = false;
+                SyncLevelWatch();
+            }
             Redraw(force: true);
+        }
+
+        /// <summary>Make the level subscription match the settings. Caller holds _settingsGate.</summary>
+        private void SyncLevelWatch()
+        {
+            VoicemeeterClient client = _client;
+            if (client == null) return;
+            bool want = !_disposed && !_sleeping && _settings.LevelMeterEnabled;
+            LevelKey key = _settings.Meter;
+            if (_hasLevelWatch && want && _watchedLevel.Equals(key)) return;
+
+            if (want)
+            {
+                client.WatchLevel(key);
+            }
+            if (_hasLevelWatch)
+            {
+                client.UnwatchLevel(_watchedLevel);
+            }
+            _watchedLevel = key;
+            _hasLevelWatch = want;
         }
 
         public void Dispose()
@@ -87,6 +126,7 @@ namespace VoicemeeterMuteWidget
                 if (_disposed) return;
                 _disposed = true;
                 client = _client;
+                SyncLevelWatch();
                 _client = null;
             }
 
@@ -99,6 +139,7 @@ namespace VoicemeeterMuteWidget
             if (client != null)
             {
                 client.StateChanged -= OnClientStateChanged;
+                client.LevelsChanged -= OnLevelsChanged;
                 client.Unwatch(_watchedKey);
                 VoicemeeterClient.Release(client); // last instance: worker logs out and stops
             }
@@ -115,6 +156,7 @@ namespace VoicemeeterMuteWidget
             if (newSettings == null) return;
             newSettings.StripIndex = WidgetSettings.Clamp(newSettings.StripIndex, WidgetSettings.MaxStripIndex);
             newSettings.MacroButtonIndex = WidgetSettings.Clamp(newSettings.MacroButtonIndex, WidgetSettings.MaxMacroButtonIndex);
+            newSettings.MacroMeterStrip = WidgetSettings.Clamp(newSettings.MacroMeterStrip, WidgetSettings.MaxStripIndex);
 
             VoicemeeterClient client;
             TargetKey oldKey, newKey;
@@ -126,6 +168,7 @@ namespace VoicemeeterMuteWidget
                 _settings = newSettings.Clone();
                 _watchedKey = newKey;
                 client = _client;
+                SyncLevelWatch();
             }
             _theme = RenderTheme.FromSettings(newSettings, _parent.WidgetManager);
 
@@ -182,6 +225,18 @@ namespace VoicemeeterMuteWidget
                 s.UserForeColor = fc;
             if (mgr.LoadSetting(this, WidgetSettings.KeyUserFontName, out string font) && !string.IsNullOrWhiteSpace(font))
                 s.UserFontName = font;
+
+            // Older saved widgets do not have these keys: use the defaults (meter on, pre-fader).
+            if (mgr.LoadSetting(this, WidgetSettings.KeyLevelMeterEnabled, out string meter) && bool.TryParse(meter, out bool meterOn))
+                s.LevelMeterEnabled = meterOn;
+            if (mgr.LoadSetting(this, WidgetSettings.KeyLevelPostFader, out string post) && bool.TryParse(post, out bool postFader))
+                s.LevelPostFader = postFader;
+            if (mgr.LoadSetting(this, WidgetSettings.KeyMacroMeterStrip, out string macroStrip))
+                s.MacroMeterStrip = WidgetSettings.ParseInt(macroStrip, 0, WidgetSettings.MaxStripIndex);
+            if (mgr.LoadSetting(this, WidgetSettings.KeyLevelLiveColor, out string liveColor) && TryParseColor(liveColor, out Color lc))
+                s.LevelLiveColor = Color.FromArgb(255, lc);
+            if (mgr.LoadSetting(this, WidgetSettings.KeyLevelMutedColor, out string mutedColor) && TryParseColor(mutedColor, out Color mc))
+                s.LevelMutedColor = Color.FromArgb(255, mc);
             return s;
         }
 
@@ -198,6 +253,11 @@ namespace VoicemeeterMuteWidget
             mgr.StoreSetting(this, WidgetSettings.KeyUserBackColor, ColorTranslator.ToHtml(s.UserBackColor));
             mgr.StoreSetting(this, WidgetSettings.KeyUserForeColor, ColorTranslator.ToHtml(s.UserForeColor));
             mgr.StoreSetting(this, WidgetSettings.KeyUserFontName, s.UserFontName ?? "");
+            mgr.StoreSetting(this, WidgetSettings.KeyLevelMeterEnabled, s.LevelMeterEnabled.ToString());
+            mgr.StoreSetting(this, WidgetSettings.KeyLevelPostFader, s.LevelPostFader.ToString());
+            mgr.StoreSetting(this, WidgetSettings.KeyMacroMeterStrip, s.MacroMeterStrip.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            mgr.StoreSetting(this, WidgetSettings.KeyLevelLiveColor, ColorTranslator.ToHtml(s.LevelLiveColor));
+            mgr.StoreSetting(this, WidgetSettings.KeyLevelMutedColor, ColorTranslator.ToHtml(s.LevelMutedColor));
         }
 
         private static bool TryParseColor(string html, out Color color)
@@ -234,10 +294,10 @@ namespace VoicemeeterMuteWidget
             Redraw(force: false);
         }
 
-        private VisualState CurrentVisualState(out string label)
+        private void OnLevelsChanged() => Redraw(force: false);
+
+        private VisualState CurrentVisualState(WidgetSettings s, out string label)
         {
-            WidgetSettings s;
-            lock (_settingsGate) s = _settings;
             label = s.DisplayLabel;
 
             VoicemeeterClient client = _client;
@@ -269,11 +329,29 @@ namespace VoicemeeterMuteWidget
             if (!System.Threading.Monitor.TryEnter(_drawGate, 1000)) return;
             try
             {
-                VisualState state = CurrentVisualState(out string label);
-                if (!force && _lastDrawnState == state && _lastDrawnLabel == label) return;
+                WidgetSettings s;
+                VoicemeeterClient client;
+                lock (_settingsGate)
+                {
+                    if (_disposed) return;
+                    s = _settings;
+                    client = _client;
+                }
+                if (_sleeping && !force) return;
+
+                VisualState state = CurrentVisualState(s, out string label);
+                bool meter = s.LevelMeterEnabled && (state == VisualState.Live || state == VisualState.Muted);
+                double level = meter && client != null ? client.GetLevel(s.Meter) : 0.0;
+                Color fill = state == VisualState.Muted ? s.LevelMutedColor : s.LevelLiveColor;
+
+                if (!force && _lastDrawnState == state && _lastDrawnLabel == label &&
+                    _lastDrawnMeter == meter && (!meter || !LevelMeter.ShouldRedraw(_lastDrawnLevel, level)))
+                    return;
 
                 Size size = WidgetSize.ToSize();
-                using (Bitmap bmp = MuteRenderer.Render(size, state, label, _theme))
+                using (Bitmap bmp = meter
+                    ? MuteRenderer.Render(size, state, label, _theme, level, fill)
+                    : MuteRenderer.Render(size, state, label, _theme))
                 {
                     var e = new WidgetUpdatedEventArgs
                     {
@@ -285,6 +363,8 @@ namespace VoicemeeterMuteWidget
 
                 _lastDrawnState = state;
                 _lastDrawnLabel = label;
+                _lastDrawnLevel = level;
+                _lastDrawnMeter = meter;
             }
             finally
             {

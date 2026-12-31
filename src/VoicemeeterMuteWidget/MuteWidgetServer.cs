@@ -43,7 +43,7 @@ namespace VoicemeeterMuteWidget
         public Bitmap GetWidgetPreview(WidgetSize widgetSize)
         {
             WidgetSize size = widgetSize ?? new WidgetSize(1, 1);
-            return MuteRenderer.Render(size.ToSize(), VisualState.Live, "Mic", RenderTheme.FromGlobal(WidgetManager));
+            return MuteRenderer.Render(size.ToSize(), VisualState.Live, "Mic", RenderTheme.FromGlobal(WidgetManager), 0.6, MuteRenderer.LiveColor);
         }
 
         public IWidgetInstance CreateWidgetInstance(WidgetSize widgetSize, Guid instanceGuid)

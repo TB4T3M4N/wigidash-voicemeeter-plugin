@@ -159,8 +159,25 @@ namespace VoicemeeterMuteWidget
         private readonly Dictionary<TargetKey, long> _recheckAt = new Dictionary<TargetKey, long>();
         private bool _loggedIn;
 
+        // ---- Level meters. _levels and each LevelEntry are guarded by _stateGate.
+        // Only the worker thread calls the API (SDK: VBVMR_GetLevel must use one thread only).
+        private sealed class LevelEntry
+        {
+            public int Count;
+            public readonly LevelSmoother Smoother = new LevelSmoother();
+            public long LastPoll;
+        }
+
+        private readonly Dictionary<LevelKey, LevelEntry> _levels = new Dictionary<LevelKey, LevelEntry>();
+        private readonly List<KeyValuePair<LevelKey, LevelEntry>> _levelSnapshot = new List<KeyValuePair<LevelKey, LevelEntry>>();
+        private bool _levelPollingActive;       // worker thread only
+        private long _nextLevelPoll;            // worker thread only
+
         /// <summary>Raised on the worker thread when the connection state or any target value changes.</summary>
         public event Action StateChanged;
+
+        /// <summary>Raised on the worker thread after each level poll (about 30 times per second).</summary>
+        public event Action LevelsChanged;
 
         private VoicemeeterClient() : this(new VoicemeeterRemote()) { }
 
@@ -214,6 +231,123 @@ namespace VoicemeeterMuteWidget
                     _watchCounts[key] = n - 1;
                 }
             }
+        }
+
+        public void WatchLevel(LevelKey key)
+        {
+            bool wake;
+            lock (_stateGate)
+            {
+                wake = _levels.Count == 0;
+                if (!_levels.TryGetValue(key, out LevelEntry entry))
+                {
+                    entry = new LevelEntry();
+                    _levels[key] = entry;
+                }
+                entry.Count++;
+            }
+            if (wake) _wake.Set();
+        }
+
+        public void UnwatchLevel(LevelKey key)
+        {
+            lock (_stateGate)
+            {
+                if (!_levels.TryGetValue(key, out LevelEntry entry)) return;
+                entry.Count--;
+                if (entry.Count <= 0) _levels.Remove(key);
+            }
+        }
+
+        /// <summary>Smoothed fill from 0 to 1. Zero if nobody watches this meter.</summary>
+        public double GetLevel(LevelKey key)
+        {
+            lock (_stateGate)
+            {
+                return _levels.TryGetValue(key, out LevelEntry entry) ? entry.Smoother.Value : 0.0;
+            }
+        }
+
+        // Mute changes are published before levels are read.
+        private void PollLevels()
+        {
+            long now = Stopwatch.GetTimestamp();
+            long interval = Stopwatch.Frequency / 30;
+
+            lock (_stateGate)
+            {
+                if (_levels.Count == 0)
+                {
+                    _levelPollingActive = false;
+                    return;
+                }
+                if (_levelPollingActive && now < _nextLevelPoll) return;
+
+                _levelSnapshot.Clear();
+                foreach (KeyValuePair<LevelKey, LevelEntry> kv in _levels)
+                    _levelSnapshot.Add(kv);
+            }
+
+            if (!_levelPollingActive)
+            {
+                _levelPollingActive = true;
+                _nextLevelPoll = now + interval;
+            }
+            else
+            {
+                // Keep the average rate at 30 Hz; do not poll in a burst after a long delay.
+                _nextLevelPoll += interval;
+                if (_nextLevelPoll <= now) _nextLevelPoll = now + interval;
+            }
+
+            int vmType = 0;
+            bool haveType = false;
+            try
+            {
+                haveType = _api.GetVoicemeeterType(out vmType) == VoicemeeterRemote.ResultOk;
+            }
+            catch (Exception)
+            {
+                haveType = false;
+            }
+
+            foreach (KeyValuePair<LevelKey, LevelEntry> kv in _levelSnapshot)
+            {
+                float peak = 0f;
+                if (haveType && LevelMeter.TryGetChannels(vmType, kv.Key.Strip, out int first, out int count))
+                {
+                    for (int ch = first; ch < first + count; ch++)
+                    {
+                        try
+                        {
+                            float value;
+                            int rep = _api.GetLevel(kv.Key.Type, ch, out value);
+                            if (rep == VoicemeeterRemote.ResultOk && !float.IsNaN(value) && value > peak)
+                                peak = value;
+                        }
+                        catch (Exception)
+                        {
+                            // A level error must not stop mute polling or clicking.
+                        }
+                    }
+                }
+
+                double target = LevelMeter.ToFill(peak);
+                lock (_stateGate)
+                {
+                    // Ignore a meter that was removed (or removed and added again) during the read.
+                    if (_levels.TryGetValue(kv.Key, out LevelEntry current) && ReferenceEquals(current, kv.Value))
+                    {
+                        double elapsed = current.LastPoll == 0
+                            ? 1000.0 / 30.0
+                            : (now - current.LastPoll) * 1000.0 / Stopwatch.Frequency;
+                        current.LastPoll = now;
+                        current.Smoother.Update(target, elapsed);
+                    }
+                }
+            }
+            _levelSnapshot.Clear();
+            RaiseEvent(LevelsChanged);
         }
 
         /// <summary>Queue a toggle. The worker thread reads the current value and writes the opposite value.</summary>
@@ -349,6 +483,9 @@ namespace VoicemeeterMuteWidget
                     }
 
                     if (changed) RaiseStateChanged();
+
+                    // 6. Read audio levels on the same worker thread.
+                    PollLevels();
 
                     Sleep(PollIntervalMs);
                 }
@@ -515,6 +652,12 @@ namespace VoicemeeterMuteWidget
                 {
                     // Values are not trusted while disconnected; read them again on reconnect.
                     _status.Clear();
+                    foreach (LevelEntry entry in _levels.Values)
+                    {
+                        entry.Smoother.Reset();
+                        entry.LastPoll = 0;
+                    }
+                    _levelPollingActive = false;
                 }
             }
             if (state != ConnectionState.Connected)
@@ -530,9 +673,10 @@ namespace VoicemeeterMuteWidget
             while (_toggleRequests.TryDequeue(out _)) { }
         }
 
-        private void RaiseStateChanged()
+        private void RaiseStateChanged() => RaiseEvent(StateChanged);
+
+        private static void RaiseEvent(Action handlers)
         {
-            Action handlers = StateChanged;
             if (handlers == null) return;
             foreach (Action h in handlers.GetInvocationList())
             {
@@ -544,6 +688,14 @@ namespace VoicemeeterMuteWidget
         private void Sleep(int ms)
         {
             if (_stopRequested) return;
+            if (ms == PollIntervalMs && _levelPollingActive)
+            {
+                // Wake in time for the next level poll, without slowing the 20 ms mute poll.
+                double remaining = (_nextLevelPoll - Stopwatch.GetTimestamp()) * 1000.0 / Stopwatch.Frequency;
+                int wait = (int)Math.Ceiling(remaining);
+                if (wait < 1) wait = 1;
+                if (wait < ms) ms = wait;
+            }
             _wake.WaitOne(ms);
         }
 

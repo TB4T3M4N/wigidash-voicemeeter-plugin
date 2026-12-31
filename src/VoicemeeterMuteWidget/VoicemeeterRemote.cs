@@ -30,6 +30,8 @@ namespace VoicemeeterMuteWidget
         int IsParametersDirty();
         int GetParameterFloat(string name, out float value);
         int SetParameterFloat(string name, float value);
+        int GetVoicemeeterType(out int type);
+        int GetLevel(int type, int channel, out float value);
         int MacroButtonIsDirty();
         int MacroButtonGetStatus(int button, out float value, int bitMode);
         int MacroButtonSetStatus(int button, float value, int bitMode);
@@ -58,6 +60,9 @@ namespace VoicemeeterMuteWidget
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         private delegate int GetVoicemeeterTypeFn(out int type);
 
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        private delegate int GetLevelFn(int type, int channel, out float value);
+
         [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)]
         private delegate int GetParameterFloatFn([MarshalAs(UnmanagedType.LPStr)] string paramName, out float value);
 
@@ -83,6 +88,7 @@ namespace VoicemeeterMuteWidget
         private NoArgFn _logout;
         private NoArgFn _isParametersDirty;
         private GetVoicemeeterTypeFn _getVoicemeeterType;
+        private GetLevelFn _getLevel;                      // optional: mute still works without level readings
         private GetParameterFloatFn _getParameterFloat;
         private SetParameterFloatFn _setParameterFloat;
         private NoArgFn _macroButtonIsDirty;               // optional (Voicemeeter 3.0.1.4 / 2.0.5.4 / 1.0.7.4 and later)
@@ -193,6 +199,7 @@ namespace VoicemeeterMuteWidget
                 _logout = Bind<NoArgFn>(module, "VBVMR_Logout", true);
                 _isParametersDirty = Bind<NoArgFn>(module, "VBVMR_IsParametersDirty", true);
                 _getVoicemeeterType = Bind<GetVoicemeeterTypeFn>(module, "VBVMR_GetVoicemeeterType", true);
+                _getLevel = Bind<GetLevelFn>(module, "VBVMR_GetLevel", false);
                 _getParameterFloat = Bind<GetParameterFloatFn>(module, "VBVMR_GetParameterFloat", true);
                 _setParameterFloat = Bind<SetParameterFloatFn>(module, "VBVMR_SetParameterFloat", true);
                 _macroButtonIsDirty = Bind<NoArgFn>(module, "VBVMR_MacroButton_IsDirty", false);
@@ -228,6 +235,13 @@ namespace VoicemeeterMuteWidget
         public int IsParametersDirty() => _isParametersDirty();
 
         public int GetVoicemeeterType(out int type) => _getVoicemeeterType(out type);
+
+        public int GetLevel(int type, int channel, out float value)
+        {
+            value = 0f;
+            if (_getLevel == null) return -1;
+            return _getLevel(type, channel, out value);
+        }
 
         public int GetParameterFloat(string name, out float value) => _getParameterFloat(name, out value);
         public int SetParameterFloat(string name, float value) => _setParameterFloat(name, value);
